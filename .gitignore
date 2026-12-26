@@ -1,0 +1,23 @@
+# Runtime TLS certificates & keys (never commit private keys)
+.runtime/
+*.pem
+*.key
+
+# Python environments & bytecode
+.venv/
+.venv-*/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+
+# Logs & temporary files
+*.log
+.tmp/
+tmp/
+
+# OS & editor metadata
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
