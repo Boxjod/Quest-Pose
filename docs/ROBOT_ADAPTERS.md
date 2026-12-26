@@ -86,7 +86,9 @@ run_server(on_pose=on_pose, zmq_endpoint=None)
 In **Hand** mode (`packet["inputMode"] == "hand"`), each hand packet includes:
 
 - `position` / `quaternion`: wrist pose (`poseSpace == "wrist"`, or fallback `grip` / `target-ray`).
-- `joints`: dict of up to 25 WebXR `XRHand` joints (`{x, y, z, radius}`).
+- `joints`: dict of up to 25 WebXR `XRHand` joints (`{x, y, z, radius, q?}`, where `q` is compact `[x, y, z, w]` joint orientation for roll/twist).
+- `fingerLengths`: real physical finger lengths in meters (`{thumb, index, middle, ring, pinky}`) summed along tracked joint chains.
+- `fingerRoll`: per-finger axial roll in degrees relative to the wrist orientation (`{thumb, index, middle, ring, pinky}`).
 - `pinchDistance`: thumb-tip to index-tip distance in meters.
 - `triggerValue` / `trigger`: normalized pinch closure (`0.0` open .. `1.0` closed).
 

@@ -25,9 +25,9 @@ export function createHandModel(hand, overlay = false) {
   const tipMat = new T.MeshStandardMaterial({color: 0x1a1a1a, ...matOpts});
   const boneMat = new T.MeshStandardMaterial({color: 0x404040, ...matOpts});
   const palmMat = new T.MeshStandardMaterial({color: 0x2e2e2e, side: T.DoubleSide, ...matOpts});
-  const jointGeo = new T.SphereGeometry(0.0085, 16, 12);
-  const tipGeo = new T.SphereGeometry(0.0075, 16, 12);
-  const boneGeo = new T.CylinderGeometry(0.0068, 0.0078, 1, 12);
+  const jointGeo = new T.SphereGeometry(1, 16, 12);
+  const tipGeo = new T.SphereGeometry(1, 16, 12);
+  const boneGeo = new T.CylinderGeometry(1, 1, 1, 12);
   const jointMeshes = new Map();
   const boneMeshes = HAND_BONES.map(([a, b]) => {
     const isPalm = a === 'wrist' || b.endsWith('phalanx-proximal') && a.endsWith('phalanx-proximal');
@@ -56,6 +56,8 @@ export function createHandModel(hand, overlay = false) {
     return jointMeshes.get(name);
   };
   const vA = new T.Vector3(), vB = new T.Vector3(), dir = new T.Vector3(), mid = new T.Vector3();
+  const qJoint = new T.Quaternion(), xAxis = new T.Vector3(), zAxis = new T.Vector3(), basisMat = new T.Matrix4();
+  const dorsal = new T.Vector3(), fallbackRef = new T.Vector3();
   const PALM_KEYS = [
     'wrist',
     'index-finger-phalanx-proximal',
@@ -76,8 +78,11 @@ export function createHandModel(hand, overlay = false) {
         if (!p || ![p.x, p.y, p.z].every(Number.isFinite)) continue;
         const m = getJoint(name);
         m.position.set(p.x, p.y, p.z);
-        const s = p.radius ? Math.max(0.7, Math.min(1.8, p.radius / 0.0085)) : 1;
-        m.scale.setScalar(s);
+        // Scale unit sphere directly by the real physical WebXR joint radius (meters).
+        const isTip = name.endsWith('-tip');
+        const fallbackR = isTip ? 0.0065 : (name === 'wrist' ? 0.011 : 0.008);
+        const r = Number.isFinite(p.radius) ? Math.max(0.003, Math.min(0.025, p.radius)) : fallbackR;
+        m.scale.setScalar(r);
         m.visible = true;
         placed++;
       }
@@ -97,9 +102,40 @@ export function createHandModel(hand, overlay = false) {
         if (len < 1e-4) { mesh.visible = false; continue; }
         mid.addVectors(vA, vB).multiplyScalar(0.5);
         mesh.position.copy(mid);
-        const thickness = mesh.userData.isPalm ? 1.15 : 0.92;
-        mesh.scale.set(thickness, len, thickness);
-        mesh.quaternion.setFromUnitVectors(UP_AXIS, dir.divideScalar(len));
+        dir.divideScalar(len);
+        // Scale unit cylinder directly from real joint radii (meters) along exact physical bone length.
+        const rA = Number.isFinite(pa.radius) ? pa.radius : null;
+        const rB = Number.isFinite(pb.radius) ? pb.radius : null;
+        const avgR = rA != null && rB != null ? (rA + rB) * 0.5 : (rA ?? rB ?? 0.007);
+        const boneR = Math.max(0.003, Math.min(0.018, avgR * (mesh.userData.isPalm ? 0.92 : 0.85)));
+        // Accept both compact [x, y, z, w] arrays and {x, y, z, w} objects for joint orientation.
+        const jq = pa.q;
+        const qx = Array.isArray(jq) ? jq[0] : jq?.x;
+        const qy = Array.isArray(jq) ? jq[1] : jq?.y;
+        const qz = Array.isArray(jq) ? jq[2] : jq?.z;
+        const qw = Array.isArray(jq) ? jq[3] : jq?.w;
+        if (jq && [qx, qy, qz, qw].every(Number.isFinite)) {
+          qJoint.set(qx, qy, qz, qw).normalize();
+          dorsal.set(0, 1, 0).applyQuaternion(qJoint);
+          zAxis.copy(dorsal).addScaledVector(dir, -dorsal.dot(dir));
+          if (zAxis.lengthSq() > 1e-6) {
+            zAxis.normalize();
+            xAxis.crossVectors(dir, zAxis).normalize();
+            basisMat.makeBasis(xAxis, dir, zAxis);
+            mesh.quaternion.setFromRotationMatrix(basisMat);
+          } else {
+            fallbackRef.set(1, 0, 0).applyQuaternion(qJoint);
+            xAxis.copy(fallbackRef).addScaledVector(dir, -fallbackRef.dot(dir)).normalize();
+            zAxis.crossVectors(xAxis, dir).normalize();
+            basisMat.makeBasis(xAxis, dir, zAxis);
+            mesh.quaternion.setFromRotationMatrix(basisMat);
+          }
+          // Slightly oval cross-section keeps axial finger roll clearly visible without changing length.
+          mesh.scale.set(boneR * 1.12, len, boneR * 0.82);
+        } else {
+          mesh.quaternion.setFromUnitVectors(UP_AXIS, dir);
+          mesh.scale.set(boneR, len, boneR);
+        }
         mesh.visible = true;
       }
       // Update palm mesh if all 6 anchor joints exist.

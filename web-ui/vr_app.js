@@ -116,8 +116,8 @@ AFRAME.registerComponent('quest-pose-bridge', {
     }
     showController('left', left);
     showController('right', right);
-    // Allow brief Wi-Fi bursts without dropping frames; still guard against unbounded buffering.
-    if (ws?.readyState !== WebSocket.OPEN || ws.bufferedAmount > 8192) return;
+    // Keep queue shallow so fresh poses and finger roll stay responsive on Wi-Fi.
+    if (ws?.readyState !== WebSocket.OPEN || ws.bufferedAmount > 16384) return;
     const viewer = frame.getViewerPose(referenceSpace);
     ws.send(JSON.stringify({
       timestamp: Date.now(), clientVersion: CLIENT_VERSION, inputMode,
@@ -237,7 +237,7 @@ function renderHand(hand, data, fresh) {
     buttons.append(badge);
   }
   card.querySelector('.stick').textContent = handTracking && tracked
-    ? `Pinch ${data.pinchDistance == null ? '—' : (data.pinchDistance * 100).toFixed(1) + ' cm'} · Closure ${fmt(active?.triggerValue)}`
+    ? `Pinch ${data.pinchDistance == null ? '—' : (data.pinchDistance * 100).toFixed(1) + ' cm'} · Closure ${fmt(active?.triggerValue)}${Number.isFinite(data.fingerRoll?.index) ? ` · Roll ${data.fingerRoll.index.toFixed(0)}°` : ''}`
     : `Stick ${fmt(active?.thumbstick?.x)} / ${fmt(active?.thumbstick?.y)} · Trigger ${fmt(active?.triggerValue)}`;
 }
 

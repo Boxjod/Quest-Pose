@@ -24,6 +24,97 @@ export function selectControllerSource(sources, hand, mode = 'controller') {
 }
 
 const r4 = v => Math.round(v * 10000) / 10000;
+const r3 = v => Math.round(v * 1000) / 1000;
+const r1 = v => Math.round(v * 10) / 10;
+
+const FINGER_CHAINS = {
+  thumb: ['wrist', 'thumb-metacarpal', 'thumb-phalanx-proximal', 'thumb-phalanx-distal', 'thumb-tip'],
+  index: ['index-finger-metacarpal', 'index-finger-phalanx-proximal', 'index-finger-phalanx-intermediate', 'index-finger-phalanx-distal', 'index-finger-tip'],
+  middle: ['middle-finger-metacarpal', 'middle-finger-phalanx-proximal', 'middle-finger-phalanx-intermediate', 'middle-finger-phalanx-distal', 'middle-finger-tip'],
+  ring: ['ring-finger-metacarpal', 'ring-finger-phalanx-proximal', 'ring-finger-phalanx-intermediate', 'ring-finger-phalanx-distal', 'ring-finger-tip'],
+  pinky: ['pinky-finger-metacarpal', 'pinky-finger-phalanx-proximal', 'pinky-finger-phalanx-intermediate', 'pinky-finger-phalanx-distal', 'pinky-finger-tip'],
+};
+
+const FINGER_PROXIMAL_KEYS = {
+  thumb: 'thumb-phalanx-proximal',
+  index: 'index-finger-phalanx-proximal',
+  middle: 'middle-finger-phalanx-proximal',
+  ring: 'ring-finger-phalanx-proximal',
+  pinky: 'pinky-finger-phalanx-proximal',
+};
+
+function normalizeQuat(q) {
+  if (!q) return null;
+  const x = Array.isArray(q) ? q[0] : q.x;
+  const y = Array.isArray(q) ? q[1] : q.y;
+  const z = Array.isArray(q) ? q[2] : q.z;
+  const w = Array.isArray(q) ? q[3] : q.w;
+  if (![x, y, z, w].every(Number.isFinite)) return null;
+  const len = Math.hypot(x, y, z, w);
+  if (len < 1e-6) return null;
+  return {x: x / len, y: y / len, z: z / len, w: w / len};
+}
+
+function quatConj(q) {
+  return {x: -q.x, y: -q.y, z: -q.z, w: q.w};
+}
+
+function quatMul(a, b) {
+  return {
+    x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+    y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+    z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+    w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+  };
+}
+
+// Signed axial roll (deg) around WebXR joint forward axis (-Z) via swing-twist decomposition.
+function twistRollDeg(qParent, qChild) {
+  const a = normalizeQuat(qParent);
+  const b = normalizeQuat(qChild);
+  if (!a || !b) return null;
+  const rel = quatMul(quatConj(a), b);
+  let {z, w} = rel;
+  if (w < 0) { z = -z; w = -w; }
+  const tLen = Math.hypot(z, w);
+  if (tLen < 1e-6) return 0;
+  return r1((-2 * Math.atan2(z / tLen, w / tLen)) * (180 / Math.PI));
+}
+
+function dist3(a, b) {
+  return Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z);
+}
+
+// Compute actual physical finger lengths (meters) directly from tracked XRHand joints.
+function computeFingerLengths(joints) {
+  const lengths = {};
+  for (const [finger, chain] of Object.entries(FINGER_CHAINS)) {
+    let total = 0;
+    let complete = true;
+    for (let i = 0; i < chain.length - 1; i++) {
+      const a = joints[chain[i]];
+      const b = joints[chain[i + 1]];
+      if (!a || !b) { complete = false; break; }
+      total += dist3(a, b);
+    }
+    lengths[finger] = complete ? r4(total) : null;
+  }
+  return lengths;
+}
+
+// Compute per-finger axial roll (deg) relative to wrist orientation.
+function computeFingerRoll(joints) {
+  const wristQ = joints.wrist?.q;
+  if (!wristQ) return null;
+  const rolls = {};
+  let any = false;
+  for (const [finger, key] of Object.entries(FINGER_PROXIMAL_KEYS)) {
+    const roll = twistRollDeg(wristQ, joints[key]?.q);
+    rolls[finger] = roll;
+    if (roll !== null) any = true;
+  }
+  return any ? rolls : null;
+}
 
 function sampleHandJoints(source, frame, referenceSpace) {
   const joints = {};
@@ -35,8 +126,12 @@ function sampleHandJoints(source, frame, referenceSpace) {
       const jp = frame.getJointPose(joint, referenceSpace);
       if (jp?.transform?.position) {
         const p = jp.transform.position;
-        // 0.1 mm precision cuts JSON size while staying well below tracking noise.
-        joints[name] = {x: r4(p.x), y: r4(p.y), z: r4(p.z), radius: jp.radius == null ? null : r4(jp.radius)};
+        const o = jp.transform.orientation;
+        // Compact quaternion array (0.001 ≈ 0.1°) cuts payload size for lower roll latency.
+        const entry = {x: r4(p.x), y: r4(p.y), z: r4(p.z), radius: jp.radius == null ? null : r4(jp.radius)};
+        const q = normalizeQuat(o);
+        if (q) entry.q = [r3(q.x), r3(q.y), r3(q.z), r3(q.w)];
+        joints[name] = entry;
       }
     } catch {
       // Ignore individual unavailable joints.
@@ -80,6 +175,8 @@ function readHand(source, frame, referenceSpace, hand, poseData, visibility, err
     // Map ~1.5 cm (closed) .. ~10 cm (open) -> triggerValue 1.0 .. 0.0
     pinchValue = Math.max(0, Math.min(1, (0.1 - pinchDistance) / 0.085));
   }
+  const fingerLengths = computeFingerLengths(joints);
+  const fingerRoll = computeFingerRoll(joints);
   const trackingReason = !source ? 'unavailable'
     : visibility !== 'visible' ? 'session-not-visible'
     : pose ? 'tracked' : errors.length ? 'pose-query-error' : 'no-hand-pose';
@@ -99,6 +196,8 @@ function readHand(source, frame, referenceSpace, hand, poseData, visibility, err
     triggerValue: pinchValue,
     gripValue: 0,
     pinchDistance,
+    fingerLengths,
+    fingerRoll,
     joints,
     thumbstick: {x: 0, y: 0, pressed: 0},
     profiles: source ? Array.from(source.profiles) : [],
